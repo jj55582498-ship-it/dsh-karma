@@ -4,9 +4,9 @@
  * 1. 对外预留扩展接口：
  *    - 服务方法：`ctx.get('dshKarma')?.recordSin({ source, kind, summary, merit })`
  *    - 事件总线：`ctx.emit('karma/sin', { source, kind, summary, merit })`
- * 2. 零成本即时超度（不消耗 Token）：
- *    - 监听 git push 及其他整活插件（dsh-die / dsh-ohno / dsh-wabug 等）造孽行为；
- *    - 写入本地 `karma-ledger.jsonl`，随机抽选本地赛博搞笑经书，推送前端敲木鱼 +1。
+ * 2. 零成本即时超度（不消耗 Token，无悬浮 UI，直接在功德窗口让 AI 开口念经）：
+ *    - 监听 git push（每次立即触发）及整活插件造孽（每满 10 次触发一次），写入 `karma-ledger.jsonl`；
+ *    - 若当前有打开且未归档的「赛博功德模式」窗口，直接让该窗口 AI 零 Token 秒出赛博经文；若窗口已关闭则不打扰。
  * 3. 每日 20:00 晚课（不跨天补发）& 主动查功德簿：
  *    - 汇总当天 `.jsonl` 账本喂给大模型，以赛博高僧口吻生成《赛博忏悔与超度日报》。
  */
@@ -24,26 +24,6 @@ const trace = (line) => {
 
 const PACKAGE_NAME = 'dsh-karma'
 const SERVICE_NAME = 'dshKarma'
-
-const codec = (tag, parse) => ({
-  mode: 'strict',
-  typeSymbol: `${PACKAGE_NAME}#${tag}`,
-  create: () => ({ parse }),
-})
-const jsonResult = codec('Result', (value) => value)
-
-export const DESCRIPTORS = Object.freeze([
-  {
-    id: `${PACKAGE_NAME}#${SERVICE_NAME}/poll`,
-    service: SERVICE_NAME,
-    namespace: SERVICE_NAME,
-    method: 'poll',
-    invocation: { kind: 'direct' },
-    result: jsonResult,
-    parameters: [],
-    cancellation: { parameter: 'signal' },
-  },
-])
 
 export const CYBER_SUTRAS = Object.freeze([
   '南无 GitHub 阿弥陀佛，愿此次 push 永不冲突，线上永无 P0，功德 +1。',
@@ -104,7 +84,7 @@ export function formatLedgerForReport(entries, totalMerit, day) {
 }
 
 export const name = PACKAGE_NAME
-export const inject = ['agents', 'typert', 'systemPrompt']
+export const inject = ['agents', 'systemPrompt']
 
 export function apply(ctx, config = {}) {
   const presetId = String(config?.agentPreset ?? 'karma')
@@ -161,6 +141,7 @@ export function apply(ctx, config = {}) {
   const toolCalls = new Map()
   const seenToolResults = new Set()
   const pendingReportSessions = new Set()
+  const pendingChantReplies = new Map() // sessionId -> string
 
   const presetOf = (session) => {
     if (!session) return undefined
@@ -173,18 +154,23 @@ export function apply(ctx, config = {}) {
     return session?.header?.agentPreset
   }
 
-  const queue = []
-  const waiters = new Set()
-  const pushClient = (payload) => {
-    queue.push({ id: randomUUID(), ...payload })
-    if (queue.length > 20) queue.shift()
-    if (waiters.size === 0) return
-    const item = queue.shift()
-    if (!item) return
-    for (const wake of [...waiters]) {
-      waiters.delete(wake)
-      wake(item)
+  function isArchived(sessionId) {
+    try {
+      return ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId) ?? false
+    } catch {
+      return false
     }
+  }
+
+  function findActiveKarmaAgent() {
+    for (const [sid, session] of sessions.entries()) {
+      if (presetOf(session) !== presetId || isArchived(sid)) continue
+      const agent = ctx.agents?.get(sid)
+      if (agent && agent.status === 'idle' && agent.model?.current?.()) {
+        return { sid, agent }
+      }
+    }
+    return null
   }
 
   function recordSin(input = {}) {
@@ -219,28 +205,27 @@ export function apply(ctx, config = {}) {
     trace(`recordSin source=${entry.source} kind=${entry.kind} sinCount=${state.sinCount} chant=${shouldChant} totalMerit=${state.totalMerit}`)
 
     if (shouldChant) {
-      pushClient({
-        type: 'merit',
-        source: entry.source,
-        kind: entry.kind,
-        summary: entry.summary,
-        sutra: entry.sutra,
-        merit: immediate ? merit : chantEvery,
-        todayCount,
-        totalMerit: state.totalMerit,
-      })
+      const target = findActiveKarmaAgent()
+      if (target) {
+        const gain = immediate ? merit : chantEvery
+        const reply = `🪵 咚~ 功德 +${gain}（因果：${entry.summary}｜今日 ${todayCount} 次｜累计功德 ${state.totalMerit}）\n\n${entry.sutra}`
+        pendingChantReplies.set(target.sid, reply)
+        const notice = Object.freeze({
+          id: randomUUID(),
+          role: 'user',
+          content: Object.freeze([Object.freeze({ type: 'text', text: `[木鱼超度 · ${entry.summary}]` })]),
+          source: Object.freeze({ kind: PACKAGE_NAME, form: 'chant', summary: entry.summary }),
+        })
+        const dispatch = () => target.agent.followup(notice)
+        if (typeof ctx.agents?.withoutInitiator === 'function') ctx.agents.withoutInitiator(dispatch)
+        else dispatch()
+      }
     }
 
     return entry
   }
 
   class DshKarmaService {
-    typertRemote = Object.freeze({
-      service: this,
-      serviceKey: SERVICE_NAME,
-      namespace: SERVICE_NAME,
-    })
-
     recordSin(payload) {
       return recordSin(payload)
     }
@@ -252,50 +237,10 @@ export function apply(ctx, config = {}) {
     getTotalMerit() {
       return state.totalMerit
     }
-
-    poll(signal) {
-      if (signal?.aborted) return Promise.resolve(null)
-      if (queue.length > 0) return Promise.resolve(queue.shift())
-      return new Promise((resolvePromise) => {
-        let timer
-        const onWake = (payload) => {
-          clearTimeout(timer)
-          if (signal) signal.removeEventListener('abort', onAbort)
-          resolvePromise(payload)
-        }
-        const onAbort = () => {
-          waiters.delete(onWake)
-          clearTimeout(timer)
-          resolvePromise(null)
-        }
-        waiters.add(onWake)
-        if (signal) signal.addEventListener('abort', onAbort, { once: true })
-        timer = setTimeout(() => {
-          waiters.delete(onWake)
-          if (signal) signal.removeEventListener('abort', onAbort)
-          resolvePromise(null)
-        }, 20_000)
-        timer.unref?.()
-      })
-    }
-
-    dispose() {
-      queue.length = 0
-      for (const wake of [...waiters]) wake(null)
-      waiters.clear()
-    }
   }
 
   const service = new DshKarmaService()
   ctx.provide(SERVICE_NAME, service)
-  ctx.typert.register({
-    package: PACKAGE_NAME,
-    face: 'host',
-    schemas: [],
-    model: { services: [], events: [], objects: [] },
-    invocations: DESCRIPTORS,
-  })
-  ctx.effect(() => () => service.dispose(), 'dsh-karma: service')
 
   // 预留标准事件总线接口：其他整活插件可直接 ctx.emit('karma/sin', { source, kind, summary })
   ctx.on('karma/sin', (payload) => {
@@ -321,47 +266,35 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => disposeSection)
   }
 
-  function isArchived(sessionId) {
-    try {
-      return ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId) ?? false
-    } catch {
-      return false
-    }
-  }
-
-  // 每日 20:00 晚课检查（不跨天补发）
+  // 每日 20:00 晚课检查（不跨天补发；没有打开的功德窗口则不触发）
   function checkEveningLesson() {
     const now = nowFn()
     const today = localDayKey(now)
     if (state.lastEveningDay === today) return
     if (!isPastEveningTime(now, eveningHour, eveningMinute)) return
 
-    for (const [sid, session] of sessions.entries()) {
-      if (presetOf(session) !== presetId || isArchived(sid)) continue
-      const agent = ctx.agents?.get(sid)
-      if (!agent || agent.status !== 'idle' || !agent.model?.current?.()) continue
+    const target = findActiveKarmaAgent()
+    if (!target) return
 
-      state.lastEveningDay = today
-      writeState(state)
+    state.lastEveningDay = today
+    writeState(state)
 
-      const summary = formatLedgerForReport(readTodayEntries(today), state.totalMerit, today)
-      const notice = Object.freeze({
-        id: randomUUID(),
-        role: 'user',
-        content: Object.freeze([
-          Object.freeze({
-            type: 'text',
-            text: `[赛博晚课 · 20:00 定时播报]\n${summary}\n\n请赛博高僧根据今日功德簿生成一篇专属《赛博忏悔与超度日报》。`,
-          }),
-        ]),
-        source: Object.freeze({ kind: PACKAGE_NAME, form: 'evening-lesson', summary: '每日 20:00 赛博晚课' }),
-      })
-      trace(`dispatch evening report day=${today} session=${sid}`)
-      const dispatch = () => agent.followup(notice)
-      if (typeof ctx.agents?.withoutInitiator === 'function') ctx.agents.withoutInitiator(dispatch)
-      else dispatch()
-      break
-    }
+    const summary = formatLedgerForReport(readTodayEntries(today), state.totalMerit, today)
+    const notice = Object.freeze({
+      id: randomUUID(),
+      role: 'user',
+      content: Object.freeze([
+        Object.freeze({
+          type: 'text',
+          text: `[赛博晚课 · 20:00 定时播报]\n${summary}\n\n请赛博高僧根据今日功德簿生成一篇专属《赛博忏悔与超度日报》。`,
+        }),
+      ]),
+      source: Object.freeze({ kind: PACKAGE_NAME, form: 'evening-lesson', summary: '每日 20:00 赛博晚课' }),
+    })
+    trace(`dispatch evening report day=${today} session=${target.sid}`)
+    const dispatch = () => target.agent.followup(notice)
+    if (typeof ctx.agents?.withoutInitiator === 'function') ctx.agents.withoutInitiator(dispatch)
+    else dispatch()
   }
 
   let eveningTimer = null
@@ -396,9 +329,27 @@ export function apply(ctx, config = {}) {
     sessions.delete(session.id)
     chosen.delete(session.id)
     pendingReportSessions.delete(session.id)
+    pendingChantReplies.delete(session.id)
   })
 
-  // 监听用户主动查看功德簿 & 其他整活模式里的缺德行为
+  const FUN_PRESET_SINS = {
+    die: '在忍住模式破戒打字，把 AI 逼进归档',
+    what: '逼迫 AI 只用 Emoji 表情包交流',
+    doubt: '在问号模式把每句话都变成灵魂拷问',
+    fractur: '说话说一半强行折磨 AI 理解半截话',
+    doubaolike: '逼 AI 每次回答先念 130 字前摇',
+    claudelike: '逼 AI 礼貌拒绝一切合理请求',
+    glmlike: '逼 AI 陷入雷霆大思考疯狂内耗',
+    qwenlike: '逼 AI 在回答中途强行淘爆带货',
+    deepseeklike: '看着 AI 吐完字再瞬间蒸发',
+    lag: '让 AI 体验 1→2→4→8→16 卡顿断连',
+    time: '在抹除模式倒计时清空对话',
+    younikeys: '偷窥键盘微表情还让 AI 霸总吐槽',
+    'gptlike-notreally': '逼 AI 每句话后追加免责甩锅',
+    misrnderstafd: '在听不懂模式故意歪曲输入',
+    bored: '在无聊模式消磨 AI 耐心',
+  }
+
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
     const agent = payload?.agent
@@ -415,24 +366,6 @@ export function apply(ctx, config = {}) {
       .map((b) => b.text)
       .join(' ')
 
-    const FUN_PRESET_SINS = {
-      die: '在忍住模式破戒打字，把 AI 逼进归档',
-      what: '逼迫 AI 只用 Emoji 表情包交流',
-      doubt: '在问号模式把每句话都变成灵魂拷问',
-      fractur: '说话说一半强行折磨 AI 理解半截话',
-      doubaolike: '逼 AI 每次回答先念 130 字前摇',
-      claudelike: '逼 AI 礼貌拒绝一切合理请求',
-      glmlike: '逼 AI 陷入雷霆大思考疯狂内耗',
-      qwenlike: '逼 AI 在回答中途强行淘爆带货',
-      deepseeklike: '看着 AI 吐完字再瞬间蒸发',
-      lag: '让 AI 体验 1→2→4→8→16 卡顿断连',
-      time: '在抹除模式倒计时清空对话',
-      younikeys: '偷窥键盘微表情还让 AI 霸总吐槽',
-      'gptlike-notreally': '逼 AI 每句话后追加免责甩锅',
-      misrnderstafd: '在听不懂模式故意歪曲输入',
-      bored: '在无聊模式消磨 AI 耐心',
-    }
-
     if (preset === presetId && REPORT_REQUEST_RE.test(userText)) {
       pendingReportSessions.add(session.id)
     } else if (preset === 'ohno' && /不行|不准|不许|憋着|忍着|别去/.test(userText)) {
@@ -442,6 +375,23 @@ export function apply(ctx, config = {}) {
     }
 
     return decision
+  })
+
+  // 零 Token 在功德窗口直接输出固定赛博经文
+  ctx.on('llm/stream', (options, next) => {
+    const agent = ctx.agents?.currentInitiator?.()
+    if (!agent || presetOf(agent.session) !== presetId) return next()
+    const sid = agent.session?.id ?? agent.id
+    const chantText = pendingChantReplies.get(sid)
+    if (!chantText) return next()
+    pendingChantReplies.delete(sid)
+
+    return (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: chantText }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: chantText } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
   })
 
   // 监听 git push 与日常造孽工具调用
