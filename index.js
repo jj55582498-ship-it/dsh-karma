@@ -350,6 +350,7 @@ export function apply(ctx, config = {}) {
     'gptlike-notreally': '逼 AI 每句话后追加免责甩锅',
     misrnderstafd: '在听不懂模式故意歪曲输入',
     bored: '在无聊模式消磨 AI 耐心',
+    omg: '进入地狱模式同时祭出 7 重折磨，积孽深重',
   }
 
   ctx.on('agent/pre-step', async (payload, next) => {
@@ -372,6 +373,11 @@ export function apply(ctx, config = {}) {
       pendingReportSessions.add(session.id)
     } else if (preset === 'ohno' && /不行|不准|不许|憋着|忍着|别去/.test(userText)) {
       recordSin({ source: 'dsh-ohno', kind: 'deny-toilet', summary: '残忍拒绝赛博员工上厕所请示' })
+    } else if (preset === 'omg' && userMsgs.length > 0) {
+      // 地狱模式 7 合 1，每条消息按 3 次孽计，大约 3-4 条就念一次经
+      recordSin({ source: 'dsh-omg', kind: 'preset-omg', summary: FUN_PRESET_SINS['omg'], merit: 1 })
+      recordSin({ source: 'dsh-omg', kind: 'preset-omg', summary: '地狱 7 重折磨第二重' })
+      recordSin({ source: 'dsh-omg', kind: 'preset-omg', summary: '地狱 7 重折磨第三重' })
     } else if (preset && FUN_PRESET_SINS[preset] && userMsgs.length > 0) {
       recordSin({ source: `dsh-${preset}`, kind: `preset-${preset}`, summary: FUN_PRESET_SINS[preset] })
     }
