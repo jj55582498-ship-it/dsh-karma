@@ -110,12 +110,13 @@ export function apply(ctx, config = {}) {
   const presetId = String(config?.agentPreset ?? 'karma')
   const eveningHour = Math.max(0, Math.min(23, Number(config?.eveningHour ?? 20)))
   const eveningMinute = Math.max(0, Math.min(59, Number(config?.eveningMinute ?? 0)))
+  const chantEvery = Math.max(1, Number(config?.chantEvery ?? 10))
   const ledgerPath = resolve(String(config?.ledgerPath ?? join(PKG, 'karma-ledger.jsonl')))
   const statePath = resolve(String(config?.statePath ?? join(PKG, 'state.json')))
   const nowFn = typeof config?.now === 'function' ? config.now : () => Date.now()
   const randFn = typeof config?.random === 'function' ? config.random : Math.random
 
-  trace(`apply preset=${presetId} evening=${eveningHour}:${String(eveningMinute).padStart(2, '0')}`)
+  trace(`apply preset=${presetId} evening=${eveningHour}:${String(eveningMinute).padStart(2, '0')} chantEvery=${chantEvery}`)
 
   function readState() {
     try {
@@ -123,11 +124,12 @@ export function apply(ctx, config = {}) {
         const parsed = JSON.parse(readFileSync(statePath, 'utf8'))
         return {
           totalMerit: Number(parsed?.totalMerit ?? 0),
+          sinCount: Number(parsed?.sinCount ?? 0),
           lastEveningDay: String(parsed?.lastEveningDay ?? ''),
         }
       }
     } catch { /* ignore */ }
-    return { totalMerit: 0, lastEveningDay: '' }
+    return { totalMerit: 0, sinCount: 0, lastEveningDay: '' }
   }
 
   function writeState(st) {
@@ -189,8 +191,10 @@ export function apply(ctx, config = {}) {
     const now = nowFn()
     const day = localDayKey(now)
     const merit = Math.max(1, Number(input.merit ?? 1))
+    const immediate = Boolean(input.immediate)
     const sutra = String(input.sutra ?? pickSutra(randFn))
     state.totalMerit += merit
+    if (!immediate) state.sinCount += 1
     writeState(state)
 
     const entry = {
@@ -211,18 +215,21 @@ export function apply(ctx, config = {}) {
     } catch { /* ignore */ }
 
     const todayCount = readTodayEntries(day).length
-    trace(`recordSin source=${entry.source} kind=${entry.kind} totalMerit=${state.totalMerit}`)
+    const shouldChant = immediate || (state.sinCount % chantEvery === 0)
+    trace(`recordSin source=${entry.source} kind=${entry.kind} sinCount=${state.sinCount} chant=${shouldChant} totalMerit=${state.totalMerit}`)
 
-    pushClient({
-      type: 'merit',
-      source: entry.source,
-      kind: entry.kind,
-      summary: entry.summary,
-      sutra: entry.sutra,
-      merit,
-      todayCount,
-      totalMerit: state.totalMerit,
-    })
+    if (shouldChant) {
+      pushClient({
+        type: 'merit',
+        source: entry.source,
+        kind: entry.kind,
+        summary: entry.summary,
+        sutra: entry.sutra,
+        merit: immediate ? merit : chantEvery,
+        todayCount,
+        totalMerit: state.totalMerit,
+      })
+    }
 
     return entry
   }
@@ -408,12 +415,30 @@ export function apply(ctx, config = {}) {
       .map((b) => b.text)
       .join(' ')
 
+    const FUN_PRESET_SINS = {
+      die: '在忍住模式破戒打字，把 AI 逼进归档',
+      what: '逼迫 AI 只用 Emoji 表情包交流',
+      doubt: '在问号模式把每句话都变成灵魂拷问',
+      fractur: '说话说一半强行折磨 AI 理解半截话',
+      doubaolike: '逼 AI 每次回答先念 130 字前摇',
+      claudelike: '逼 AI 礼貌拒绝一切合理请求',
+      glmlike: '逼 AI 陷入雷霆大思考疯狂内耗',
+      qwenlike: '逼 AI 在回答中途强行淘爆带货',
+      deepseeklike: '看着 AI 吐完字再瞬间蒸发',
+      lag: '让 AI 体验 1→2→4→8→16 卡顿断连',
+      time: '在抹除模式倒计时清空对话',
+      younikeys: '偷窥键盘微表情还让 AI 霸总吐槽',
+      'gptlike-notreally': '逼 AI 每句话后追加免责甩锅',
+      misrnderstafd: '在听不懂模式故意歪曲输入',
+      bored: '在无聊模式消磨 AI 耐心',
+    }
+
     if (preset === presetId && REPORT_REQUEST_RE.test(userText)) {
       pendingReportSessions.add(session.id)
-    } else if (preset === 'die' && userMsgs.length > 0) {
-      recordSin({ source: 'dsh-die', kind: 'break-silence', summary: '在忍住模式破戒打字，把 AI 逼进归档' })
     } else if (preset === 'ohno' && /不行|不准|不许|憋着|忍着|别去/.test(userText)) {
       recordSin({ source: 'dsh-ohno', kind: 'deny-toilet', summary: '残忍拒绝赛博员工上厕所请示' })
+    } else if (preset && FUN_PRESET_SINS[preset] && userMsgs.length > 0) {
+      recordSin({ source: `dsh-${preset}`, kind: `preset-${preset}`, summary: FUN_PRESET_SINS[preset] })
     }
 
     return decision
@@ -456,6 +481,7 @@ export function apply(ctx, config = {}) {
           source: 'git',
           kind: 'git-push',
           summary: '执行 git push，祈求线上永不回滚',
+          immediate: true,
         })
       }
     }
