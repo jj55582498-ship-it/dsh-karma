@@ -1,0 +1,41 @@
+{
+  "name": "dsh-karma",
+  "version": "1.0.0",
+  "description": "赛博功德模式：功德+1+1+1——AI 化身赛博高僧，监听 git push 与整活插件造孽事件，零 Token 敲木鱼念经超度，每晚 8 点生成《赛博忏悔与超度日报》。",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "presets",
+    "assets",
+    "locale",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml",
+        "./presets/karma.patch.yml"
+      ]
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}

@@ -1,0 +1,10 @@
+# 赛博功德模式：宿主钩子按 preset `karma` 认会话。
+- insert:
+    - id: dsh-karma
+      name: dsh-karma
+      config:
+        # 只认这个 preset 的会话
+        agentPreset: karma
+        # 每日晚课时间（本地 20:00，不跨天补发）
+        eveningHour: 20
+        eveningMinute: 0
