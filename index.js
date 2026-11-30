@@ -253,13 +253,15 @@ export function apply(ctx, config = {}) {
     text: (context) => {
       const session = context?.agent?.session
       if (!session || presetOf(session) !== presetId) return ''
+      const day = localDayKey(nowFn())
+      const entries = readTodayEntries(day)
+      const summary = formatLedgerForReport(entries.slice(-30), state.totalMerit, day)
+      const header = `${MONK_PROMPT}\n\n【今日真实功德账本（严禁瞎编，必须严格依据以下真实记录回答；账本文件：${ledgerPath}）】\n${summary}`
       if (pendingReportSessions.has(session.id)) {
         pendingReportSessions.delete(session.id)
-        const day = localDayKey(nowFn())
-        const summary = formatLedgerForReport(readTodayEntries(day), state.totalMerit, day)
-        return `${MONK_PROMPT}\n\n【今日功德簿数据】\n${summary}\n\n请根据以上账本生成一篇幽默、有禅意又扎心的《赛博忏悔与超度日报》，点评施主今天干的缺德事并给予赛博超度。`
+        return `${header}\n\n请根据以上真实账本生成一篇幽默、有禅意又扎心的《赛博忏悔与超度日报》，点评施主今天干的缺德事并给予赛博超度。`
       }
-      return MONK_PROMPT
+      return header
     },
   })
   if (typeof disposeSection === 'function') {
