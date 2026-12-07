@@ -350,6 +350,7 @@ export function apply(ctx, config = {}) {
     'gptlike-notreally': '逼 AI 每句话后追加免责甩锅',
     misrnderstafd: '在听不懂模式故意歪曲输入',
     bored: '在无聊模式消磨 AI 耐心',
+    brickplus: '把俩八竿子打不着的砖加抓去亲嘴杂交，强迫 AI 满嘴黑话胡说八道',
     omg: '进入地狱模式同时祭出 7 重折磨，积孽深重',
   }
 
